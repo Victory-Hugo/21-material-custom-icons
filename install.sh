@@ -86,7 +86,7 @@ list_homes() {
   if is_wsl; then
     local wp=""
     if command -v cmd.exe >/dev/null 2>&1; then
-      wp="$(cd /mnt/c 2>/dev/null && cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r' || true)"
+      wp="$(cd /mnt/c 2>/dev/null && cmd.exe /c 'echo %USERPROFILE%' </dev/null 2>/dev/null | tr -d '\r' || true)"
     fi
     if [[ -n "$wp" && "$wp" != *%* ]] && command -v wslpath >/dev/null 2>&1; then
       local up; up="$(wslpath -u "$wp" 2>/dev/null || true)"
