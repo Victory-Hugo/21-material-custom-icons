@@ -230,6 +230,13 @@ function Merge-Settings([string]$path, $managed) {
                 $mark = '  '; if ($n -eq $lineNo) { $mark = '>>' }
                 Write-Host ("       {0} {1,5} | {2}" -f $mark, $n, $lines[$n - 1])
             }
+            if (-not $raw.Substring($pos).Trim()) {
+                $mk = Remove-JsoncComments $raw
+                $depth = ($mk.ToCharArray() | Where-Object { $_ -eq '{' }).Count - ($mk.ToCharArray() | Where-Object { $_ -eq '}' }).Count
+                Write-Host "       诊断：文件在此处意外结束，括号未闭合（缺少约 $([Math]::Max($depth, 1)) 个 }）。通常是文件末尾少了最后的 }，在文件最后补上即可。"
+                Write-Host '       文件未被修改。修正后重新运行即可。'
+                return $false
+            }
         }
         Write-Host '       常见原因：上一行末尾缺少逗号 ,；多了/少了括号 { } [ ]；字符串引号未闭合；Windows 路径中的 \ 未写成 \\。'
         Write-Host '       提示：在编辑器中打开该文件，有红色波浪线的地方就是需要修正之处。'
