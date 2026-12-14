@@ -1,4 +1,4 @@
-"""把 material-icon-theme.folders.associations 合并进 VS Code 系编辑器的 settings.json（JSONC）。
+"""把 material-icon-theme.folders/files.associations 合并进 VS Code 系编辑器的 settings.json（JSONC）。
 
 用法: python3 -I merge_settings.py <settings.json> <associations.json> <icon_dir_name>
 
@@ -14,8 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-KEY = "material-icon-theme.folders.associations"
-LEGACY = re.compile(r"^(?:\.\./)+(?:icons|material-custom-icons)/(folder-[\w-]+)$")
+LEGACY = re.compile(r"^(?:\.\./)+(?:icons|material-custom-icons)/((?:folder|file)-[\w-]+)$")
 
 
 def mask_comments(text: str) -> str:
@@ -124,16 +123,26 @@ def render(assoc: dict, ind: str) -> str:
     return "{\n" + ",\n".join(lines) + "\n" + ind + "}"
 
 
-def merge(text: str, managed: dict, icon_dir: str) -> tuple[str, int]:
-    loads_jsonc(text)  # 先校验，无法解析则不动文件
-    if not text.strip():
-        text = "{\n}\n"
+# 主题对两类图标的路径拼接方式不同（见 dist/extension/desktop/extension.cjs）：
+# - 文件夹：<插件>/dist/./../icons/folder-<值>.svg —— 值的第一个 "../" 与前缀拼成 "folder-.."，
+#   其后 3 个 ".." 依次抵消 folder-..、icons、插件目录，因此需要 4 个 "../"
+# - 文件：  <插件>/dist/./../icons/<值>.svg —— 2 个 ".." 抵消 icons、插件目录，因此需要 2 个 "../"
+SECTIONS = (
+    ("folders", "material-icon-theme.folders.associations", "../../../../{d}/", "文件夹"),
+    ("files", "material-icon-theme.files.associations", "../../{d}/", "文件"),
+)
+
+
+def load_managed(path: str) -> dict:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if "folders" not in data and "files" not in data:  # 旧格式：只有文件夹映射
+        data = {"folders": data}
+    return data
+
+
+def merge_key(text: str, key: str, managed: dict, prefix: str) -> tuple[str, int]:
     s = mask_comments(text)
-    # 主题生成的路径为 <插件>/dist/./../icons/folder-<值>.svg：
-    # 值的第一个 "../" 与前缀拼成 "folder-.."，其后 3 个 ".." 依次抵消 folder-..、icons、插件目录，
-    # 因此需要 4 个 "../" 才能到达 extensions 目录（与官方文档示例一致）
-    prefix = f"../../../../{icon_dir}/"
-    loc = find_key_value(s, KEY)
+    loc = find_key_value(s, key)
     assoc: dict = {}
     if loc:
         old = loads_jsonc(text[loc[0]:loc[1]])
@@ -144,31 +153,40 @@ def merge(text: str, managed: dict, icon_dir: str) -> tuple[str, int]:
         if m:
             assoc[k] = prefix + m.group(1)
     lower = {k.lower(): k for k in assoc}
-    for folder, icon in managed.items():
-        assoc[lower.get(folder.lower(), folder)] = prefix + icon
+    for name, icon in managed.items():
+        assoc[lower.get(name.lower(), name)] = prefix + icon
     ind = detect_indent(text)
     block = render(assoc, ind)
     if loc:
-        text = text[:loc[0]] + block + text[loc[1]:]
-    else:
-        close = s.rstrip().rfind("}")
-        if close < 0:
-            raise ValueError("settings.json 不是一个 JSON 对象")
-        k = close - 1
-        while k >= 0 and s[k].isspace():
-            k -= 1
-        sep = "" if s[k] in "{," else ","
-        ins = f'{sep}\n{ind}{json.dumps(KEY)}: {block}'
-        text = text[:k + 1] + ins + text[k + 1:]
-    return text, len(assoc)
+        return text[:loc[0]] + block + text[loc[1]:], len(assoc)
+    close = s.rstrip().rfind("}")
+    if close < 0:
+        raise ValueError("settings.json 不是一个 JSON 对象")
+    k = close - 1
+    while k >= 0 and s[k].isspace():
+        k -= 1
+    sep = "" if s[k] in "{," else ","
+    return text[:k + 1] + f"{sep}\n{ind}{json.dumps(key)}: {block}" + text[k + 1:], len(assoc)
+
+
+def merge(text: str, managed: dict, icon_dir: str) -> tuple[str, list]:
+    loads_jsonc(text)  # 先校验，无法解析则不动文件
+    if not text.strip():
+        text = "{\n}\n"
+    counts = []
+    for sect, key, prefix, label in SECTIONS:
+        if managed.get(sect):
+            text, n = merge_key(text, key, managed[sect], prefix.format(d=icon_dir))
+            counts.append((key, label, n))
+    return text, counts
 
 
 def main(settings_path: str, assoc_path: str, icon_dir: str) -> int:
     sp = Path(settings_path)
-    managed = json.loads(Path(assoc_path).read_text(encoding="utf-8"))
+    managed = load_managed(assoc_path)
     raw = sp.read_text(encoding="utf-8-sig") if sp.exists() else ""
     try:
-        new, count = merge(raw, managed, icon_dir)
+        new, counts = merge(raw, managed, icon_dir)
     except (ValueError, json.JSONDecodeError) as e:
         print(f"[错误] 无法解析 {sp}：{e}\n       文件未被修改，请先修正该文件的 JSON 语法。", file=sys.stderr)
         return 2
@@ -183,13 +201,15 @@ def main(settings_path: str, assoc_path: str, icon_dir: str) -> int:
     sp.write_text(new, encoding="utf-8")
     try:
         data = loads_jsonc(sp.read_text(encoding="utf-8"))
-        assert isinstance(data.get(KEY), dict)
+        for key, _, _ in counts:
+            assert isinstance(data.get(key), dict), f"缺少 {key}"
     except Exception as e:  # noqa: BLE001
         if backup:
             shutil.copy2(backup, sp)
         print(f"[错误] 写入后校验失败，已回滚：{e}", file=sys.stderr)
         return 3
-    print(f"[成功] 已写入 {count} 条文件夹关联 -> {sp}")
+    summary = "，".join(f"{label}关联 {n} 条" for _, label, n in counts)
+    print(f"[成功] 已写入 {summary} -> {sp}")
     if backup:
         print(f"       原文件备份：{backup}")
     return 0

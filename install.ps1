@@ -1,5 +1,5 @@
 ﻿<#
-  Material Icon Theme 自定义文件夹图标 —— Windows 安装脚本（PowerShell 5.1+ / 7+）
+  Material Icon Theme 自定义文件夹/文件图标 —— Windows 安装脚本（PowerShell 5.1+ / 7+）
 
   无需提前 clone 仓库，在 PowerShell 中执行：
     irm https://raw.githubusercontent.com/Victory-Hugo/21-material-custom-icons/main/install.ps1 -OutFile $env:TEMP\mci.ps1; powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\mci.ps1
@@ -27,10 +27,14 @@ $ErrorActionPreference = 'Stop'
 $Repo = 'Victory-Hugo/21-material-custom-icons'
 $ExtId = 'pkief.material-icon-theme'
 $IconDirName = 'material-custom-icons'
-$AssocKey = 'material-icon-theme.folders.associations'
-# 主题生成的路径为 <插件>\dist\./../icons/folder-<值>.svg：值的第一个 "../" 与前缀拼成 "folder-.."，
-# 其后 3 个 ".." 依次抵消 folder-..、icons、插件目录，因此需要 4 个 "../" 才能到达 extensions 目录
-$Prefix = "../../../../$IconDirName/"
+# 主题对两类图标的路径拼接方式不同（见插件 dist\extension\desktop\extension.cjs）：
+# - 文件夹：<插件>\dist\./../icons/folder-<值>.svg：值的第一个 "../" 与前缀拼成 "folder-.."，
+#   其后 3 个 ".." 依次抵消 folder-..、icons、插件目录，因此需要 4 个 "../"
+# - 文件：  <插件>\dist\./../icons/<值>.svg：2 个 ".." 抵消 icons、插件目录，因此需要 2 个 "../"
+$Sections = @(
+    @{ Sect = 'folders'; Key = 'material-icon-theme.folders.associations'; Prefix = "../../../../$IconDirName/"; Label = '文件夹' },
+    @{ Sect = 'files';   Key = 'material-icon-theme.files.associations';   Prefix = "../../$IconDirName/";       Label = '文件' }
+)
 $Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
@@ -160,19 +164,8 @@ function ConvertTo-JsonString([string]$v) {
     return $sb.ToString()
 }
 
-function Merge-Settings([string]$path, $managedPairs) {
-    $raw = ''
-    if (Test-Path -LiteralPath $path) {
-        $raw = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
-        if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
-    }
-    try { $null = ConvertFrom-Jsonc $raw } catch {
-        Write-Host "[错误] 无法解析 $path ：$($_.Exception.Message)" -ForegroundColor Red
-        Write-Host '       文件未被修改，请先修正该文件的 JSON 语法。'
-        return $false
-    }
-    $text = $raw
-    if (-not $text.Trim()) { $text = "{`n}`n" }
+# 合并单个 associations 键，返回 @(新文本, 条目数)
+function Merge-Key([string]$text, [string]$AssocKey, $managedPairs, [string]$Prefix) {
     $s = Remove-JsoncComments $text
     $loc = Find-KeyValue $s $AssocKey
 
@@ -183,7 +176,7 @@ function Merge-Settings([string]$path, $managedPairs) {
         $old = ConvertFrom-Jsonc $text.Substring($loc[0], $loc[1] - $loc[0])
         foreach ($p in (Get-Pairs $old)) {
             $k = [string]$p[0]; $v = $p[1]
-            if ($v -is [string] -and $v -match '^(?:\.\./)+(?:icons|material-custom-icons)/(folder-[\w-]+)$') {
+            if ($v -is [string] -and $v -match '^(?:\.\./)+(?:icons|material-custom-icons)/((?:folder|file)-[\w-]+)$') {
                 $v = $Prefix + $Matches[1]
             }
             if (-not $vals.ContainsKey("=$k")) { $keys.Add($k) }
@@ -207,11 +200,40 @@ function Merge-Settings([string]$path, $managedPairs) {
         $new = $text.Substring(0, $loc[0]) + $block + $text.Substring($loc[1])
     } else {
         $close = $s.TrimEnd().LastIndexOf('}')
-        if ($close -lt 0) { Write-Host "[错误] $path 不是一个 JSON 对象" -ForegroundColor Red; return $false }
+        if ($close -lt 0) { throw 'settings.json 不是一个 JSON 对象' }
         $k = $close - 1
         while ($k -ge 0 -and [char]::IsWhiteSpace($s[$k])) { $k-- }
         $sep = ','; if ($s[$k] -eq '{' -or $s[$k] -eq ',') { $sep = '' }
         $new = $text.Substring(0, $k + 1) + "$sep`n$ind`"$AssocKey`": $block" + $text.Substring($k + 1)
+    }
+    return @($new, $keys.Count)
+}
+
+function Merge-Settings([string]$path, $managed) {
+    $raw = ''
+    if (Test-Path -LiteralPath $path) {
+        $raw = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+        if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
+    }
+    try { $null = ConvertFrom-Jsonc $raw } catch {
+        Write-Host "[错误] 无法解析 $path ：$($_.Exception.Message)" -ForegroundColor Red
+        Write-Host '       文件未被修改，请先修正该文件的 JSON 语法。'
+        return $false
+    }
+    $new = $raw
+    if (-not $new.Trim()) { $new = "{`n}`n" }
+    $done = @()
+    try {
+        foreach ($sec in $Sections) {
+            $pairs = $managed[$sec.Sect]
+            if (-not $pairs -or $pairs.Count -eq 0) { continue }
+            $r = Merge-Key $new $sec.Key $pairs $sec.Prefix
+            $new = $r[0]
+            $done += @{ Key = $sec.Key; Label = $sec.Label; Count = $r[1] }
+        }
+    } catch {
+        Write-Host "[错误] 处理 $path 失败：$($_.Exception.Message)" -ForegroundColor Red
+        return $false
     }
 
     if ($new -eq $raw) { Ok "settings 已是最新，无需修改：$path"; return $true }
@@ -227,15 +249,14 @@ function Merge-Settings([string]$path, $managedPairs) {
     [System.IO.File]::WriteAllText($path, $new, $Utf8NoBom)
     try {
         $chk = ConvertFrom-Jsonc ([System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8))
-        $found = $false
-        foreach ($p in (Get-Pairs $chk)) { if ($p[0] -eq $AssocKey) { $found = $true } }
-        if (-not $found) { throw '写入后未找到关联配置' }
+        $present = @(foreach ($p in (Get-Pairs $chk)) { [string]$p[0] })
+        foreach ($d in $done) { if ($present -notcontains $d.Key) { throw "写入后未找到 $($d.Key)" } }
     } catch {
         if ($backup) { Copy-Item -LiteralPath $backup -Destination $path -Force }
         Write-Host "[错误] 写入后校验失败，已回滚：$($_.Exception.Message)" -ForegroundColor Red
         return $false
     }
-    Ok "已写入 $($keys.Count) 条文件夹关联 -> $path"
+    Ok ("已写入 " + (($done | ForEach-Object { "$($_.Label)关联 $($_.Count) 条" }) -join '，') + " -> $path")
     if ($backup) { Write-Host "       原文件备份：$backup" }
     return $true
 }
@@ -402,12 +423,16 @@ try {
     $svgs = @(Get-ChildItem -LiteralPath (Join-Path $Source 'icons') -Filter '*.svg' -File)
     if ($svgs.Count -eq 0) { Fail "图标来源中没有 SVG 文件：$Source\icons" }
     $assocText = [System.IO.File]::ReadAllText((Join-Path $Source 'associations.json'), [System.Text.Encoding]::UTF8)
-    $Managed = Get-Pairs (ConvertFrom-Jsonc $assocText)
+    $top = Get-Pairs (ConvertFrom-Jsonc $assocText)
+    $Managed = @{ folders = $null; files = $null }
+    foreach ($p in $top) { if ($p[0] -eq 'folders' -or $p[0] -eq 'files') { $Managed[$p[0]] = Get-Pairs $p[1] } }
+    if (-not $Managed.folders -and -not $Managed.files) { $Managed.folders = $top }   # 旧格式：只有文件夹映射
+    $need = New-Object System.Collections.Generic.List[string]
+    if ($Managed.folders) { foreach ($p in $Managed.folders) { $need.Add([string]$p[1]); $need.Add("$($p[1])-open") } }  # 文件夹需关闭/展开两种状态
+    if ($Managed.files) { foreach ($p in $Managed.files) { $need.Add([string]$p[1]) } }
     $missing = @()
-    foreach ($icon in ($Managed | ForEach-Object { [string]$_[1] } | Sort-Object -Unique)) {
-        foreach ($n in @($icon, "$icon-open")) {
-            if (-not (Test-Path -LiteralPath (Join-Path $Source "icons\$n.svg"))) { $missing += $n }
-        }
+    foreach ($n in ($need | Sort-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Source "icons\$n.svg"))) { $missing += $n }
     }
     if ($missing.Count) { Fail "图标包缺少以下 SVG：$($missing -join ', ')" }
 

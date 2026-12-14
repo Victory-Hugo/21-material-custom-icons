@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Material Icon Theme 自定义文件夹图标 —— WSL2 / Linux 安装脚本
+# Material Icon Theme 自定义文件夹/文件图标 —— WSL2 / Linux 安装脚本
 #
 # 无需提前 clone 仓库，一行安装：
 #   curl -fsSL https://raw.githubusercontent.com/Victory-Hugo/21-material-custom-icons/main/install.sh | bash
@@ -276,15 +276,20 @@ shopt -s nullglob
 svgs=("$SOURCE"/icons/*.svg)
 [[ ${#svgs[@]} -gt 0 ]] || die "图标来源中没有 SVG 文件：$SOURCE/icons"
 
-# 检查 associations.json 引用的图标都存在（含 -open）
+# 检查 associations.json 引用的图标都存在（文件夹含 -open）
 missing="$(python3 -I - "$SOURCE" <<'PY'
 import json, sys, pathlib
 src = pathlib.Path(sys.argv[1])
-icons = set(json.loads((src / "associations.json").read_text(encoding="utf-8")).values())
-for i in sorted(icons):
-    for n in (i, i + "-open"):
-        if not (src / "icons" / f"{n}.svg").exists():
-            print(n)
+data = json.loads((src / "associations.json").read_text(encoding="utf-8"))
+if "folders" not in data and "files" not in data:
+    data = {"folders": data}
+need = set()
+for icon in data.get("folders", {}).values():
+    need |= {icon, icon + "-open"}       # 文件夹需要关闭/展开两种状态
+need |= set(data.get("files", {}).values())
+for n in sorted(need):
+    if not (src / "icons" / f"{n}.svg").exists():
+        print(n)
 PY
 )"
 [[ -z "$missing" ]] || die "图标包缺少以下 SVG：$(echo $missing)"
