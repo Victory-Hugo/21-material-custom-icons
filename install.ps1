@@ -216,8 +216,24 @@ function Merge-Settings([string]$path, $managed) {
         if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
     }
     try { $null = ConvertFrom-Jsonc $raw } catch {
-        Write-Host "[错误] 无法解析 $path ：$($_.Exception.Message)" -ForegroundColor Red
-        Write-Host '       文件未被修改，请先修正该文件的 JSON 语法。'
+        $msg = $_.Exception.Message
+        $short = ($msg -split '\s*\(\d+\):')[0]   # 原始报错会附带整份文件内容，只保留说明部分
+        Write-Host "[错误] 无法解析 $path ：$short" -ForegroundColor Red
+        # JavaScriptSerializer 报错含字符位置 "(N)"；去注释时保留了字符位置，可直接换算行号
+        $pm = [regex]::Matches($msg, '\((\d+)\)')
+        if ($pm.Count -gt 0) {
+            $pos = [Math]::Min([int]$pm[$pm.Count - 1].Groups[1].Value, $raw.Length)
+            $lineNo = ([regex]::Matches($raw.Substring(0, $pos), "`n")).Count + 1
+            $lines = $raw -split "`r?`n"
+            Write-Host "       出错位置：约第 $lineNo 行，附近内容："
+            for ($n = [Math]::Max(1, $lineNo - 3); $n -le [Math]::Min($lines.Count, $lineNo + 1); $n++) {
+                $mark = '  '; if ($n -eq $lineNo) { $mark = '>>' }
+                Write-Host ("       {0} {1,5} | {2}" -f $mark, $n, $lines[$n - 1])
+            }
+        }
+        Write-Host '       常见原因：上一行末尾缺少逗号 ,；多了/少了括号 { } [ ]；字符串引号未闭合；Windows 路径中的 \ 未写成 \\。'
+        Write-Host '       提示：在编辑器中打开该文件，有红色波浪线的地方就是需要修正之处。'
+        Write-Host '       文件未被修改。修正上述语法后重新运行即可。'
         return $false
     }
     $new = $raw

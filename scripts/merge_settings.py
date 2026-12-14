@@ -181,6 +181,18 @@ def merge(text: str, managed: dict, icon_dir: str) -> tuple[str, list]:
     return text, counts
 
 
+def show_context(text: str, lineno: int, colno: int) -> None:
+    """打印出错位置附近的行，并给出常见原因提示。"""
+    lines = text.splitlines()
+    print(f"       出错位置：第 {lineno} 行第 {colno} 列，附近内容：", file=sys.stderr)
+    for n in range(max(1, lineno - 3), min(len(lines), lineno + 1) + 1):
+        mark = ">>" if n == lineno else "  "
+        print(f"       {mark} {n:>5} | {lines[n - 1]}", file=sys.stderr)
+    print("       常见原因：上一行末尾缺少逗号 ,；多了/少了括号 { } [ ]；字符串引号未闭合；"
+          "Windows 路径中的 \\ 未写成 \\\\。", file=sys.stderr)
+    print("       提示：在编辑器中打开该文件，有红色波浪线的地方就是需要修正之处。", file=sys.stderr)
+
+
 def main(settings_path: str, assoc_path: str, icon_dir: str) -> int:
     sp = Path(settings_path)
     managed = load_managed(assoc_path)
@@ -188,7 +200,10 @@ def main(settings_path: str, assoc_path: str, icon_dir: str) -> int:
     try:
         new, counts = merge(raw, managed, icon_dir)
     except (ValueError, json.JSONDecodeError) as e:
-        print(f"[错误] 无法解析 {sp}：{e}\n       文件未被修改，请先修正该文件的 JSON 语法。", file=sys.stderr)
+        print(f"[错误] 无法解析 {sp}：{e}", file=sys.stderr)
+        if isinstance(e, json.JSONDecodeError):
+            show_context(raw, e.lineno, e.colno)
+        print("       文件未被修改。修正上述语法后重新运行即可。", file=sys.stderr)
         return 2
     if new == raw:
         print(f"[成功] settings 已是最新，无需修改：{sp}")
